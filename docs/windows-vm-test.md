@@ -78,6 +78,11 @@ document manually during the task.
 
 Console prompts and planner output escape invisible formatting and terminal
 control characters before display; literal backslashes are escaped too. The
+command column in the per-action timing table uses the same escaping for both
+`run` and `replay`, before clipping its display to the column width. Table row
+separators remain real newlines; model-supplied line breaks are displayed as
+escape sequences. Timing records and the underlying JSONL log are unchanged.
+The command column is a shortened display, not the full approval prompt. The
 Notepad test additionally refuses format/control characters, surrogates and
 line separators. Ordinary printable text and emoji remain supported.
 

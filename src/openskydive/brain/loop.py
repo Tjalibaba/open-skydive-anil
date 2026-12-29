@@ -1275,6 +1275,7 @@ def timing_table(timings: list[ActionTiming]) -> str:
     for t in timings:
         c = t.clocks()
         cells = "".join(f"{'-' if c[k] is None else f'{c[k]:.0f}':>7}" for k in cols)
-        cmd = t.command if len(t.command) <= 34 else t.command[:31] + "..."
+        command = terminal_text(t.command)
+        cmd = command if len(command) <= 34 else command[:31] + "..."
         rows.append(f"{t.turn}.{t.index:<3}  {cmd:<34}{cells}")
     return "\n".join(rows)
