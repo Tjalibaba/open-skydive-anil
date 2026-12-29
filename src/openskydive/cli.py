@@ -44,6 +44,7 @@ def _config_from_args(args) -> Config:
         "stt_language": getattr(args, "stt_language", None),
         "runs_dir": getattr(args, "runs_dir", None),
         "pointer": getattr(args, "pointer", None),
+        "confirm_every_action": getattr(args, "confirm_every_action", None),
     }
     cfg = load_config(getattr(args, "config", None), overrides)
     from .audio.stt import normalize_language
@@ -683,6 +684,21 @@ async def _run_async(args, cfg: Config, speaker=None) -> int:
     from .telemetry import Telemetry
 
     live = bool(args.live)
+    notepad_target = None
+    if live and sys.platform == "win32":
+        from .act.notepad_test import NotepadTarget
+
+        if not getattr(args, "notepad_test_pid", None) or args.no_tap or args.yes_live or args.no_confirm:
+            print("Windows live tests require --notepad-test-pid, interactive approval and input hooks")
+            return 2
+        try:
+            notepad_target = NotepadTarget(args.notepad_test_pid)
+        except (OSError, ValueError) as exc:
+            print(f"Notepad test target unavailable: {exc}")
+            return 2
+        cfg.confirm_every_action = True
+        cfg.confirmations = True
+        print(f"Notepad text-only test: PID {notepad_target.pid}, executable {notepad_target.image!r}")
     clock = SessionClock()
     if speaker:
         from .audio.speak import SpeakingPrinter
@@ -738,16 +754,37 @@ async def _run_async(args, cfg: Config, speaker=None) -> int:
         capturer.start()
 
     killswitch = KillSwitch()
-    exec_backend = make_input_backend(live)
-    executor = Executor(exec_backend, clock, killswitch, live=live)
+    if notepad_target is not None:
+        from .act.notepad_test import NotepadTextBackend
+
+        exec_backend = NotepadTextBackend(notepad_target)
+    else:
+        exec_backend = make_input_backend(live)
+    executor = Executor(
+        exec_backend,
+        clock,
+        killswitch,
+        live=live,
+        command_check=notepad_target.check_command if notepad_target else None,
+    )
+
+    async def confirm(cmd, verdict):
+        if not await terminal_confirm(cmd, verdict):
+            return False
+        if notepad_target is not None:
+            out("Focus the selected Notepad editor within 10 seconds; no input is sent elsewhere.")
+            return await notepad_target.wait_for_focus(killswitch)
+        return True
+
     gate = SafetyGate(
         decider,
         threshold=cfg.risk_threshold,
         timeout_s=cfg.risk_timeout_s,
         mode=cfg.risk_check,
-        confirm=terminal_confirm,
+        confirm=confirm,
         live=live,
         confirmations=cfg.confirmations and not getattr(args, "no_confirm", False),
+        confirm_every_action=cfg.confirm_every_action,
     )
     store_path = ":memory:" if windows_voice else Path(cfg.data_dir) / "tasks.sqlite"
     tasks = TaskStore(store_path, session=tele.session_id)
@@ -989,6 +1026,9 @@ async def _voice_start(args, cfg: Config, decider, brain, out):
 
 def cmd_run(args) -> int:
     cfg = _config_from_args(args)
+    if args.notepad_test_pid is not None and (sys.platform != "win32" or args.notepad_test_pid < 1):
+        print("--notepad-test-pid requires Windows and a positive process ID")
+        return 2
     if getattr(args, "voice_loop", False) or getattr(args, "voice_model", None):
         if sys.platform != "win32" or not args.live or not (args.voice or args.voice_file):
             raise SystemExit("--voice-loop and --voice-model require Windows live voice mode")
@@ -1002,9 +1042,25 @@ def cmd_run(args) -> int:
         if sys.platform == "win32" and args.no_tap:
             print("Windows live input requires the Esc and user-input hooks. Remove --no-tap.")
             return 2
+        if sys.platform == "win32":
+            if args.yes_live or args.no_confirm:
+                print("Windows live tests cannot skip startup or action approvals")
+                return 2
+            if not sys.stdin.isatty():
+                print("Windows live tests require an interactive terminal")
+                return 2
+            if not getattr(args, "notepad_test_pid", None) or args.notepad_test_pid < 1:
+                print("Windows live tests require --notepad-test-pid PID (a blank Notepad editor)")
+                return 2
+            cfg.confirm_every_action = True
+            cfg.confirmations = True
         cfg.dry_run = False
         if not args.yes_live:
-            print("LIVE mode moves your mouse and types on this computer. Esc twice stops it.")
+            print(
+                "LIVE Notepad test inserts text into the selected editor. Esc twice stops it."
+                if sys.platform == "win32"
+                else "LIVE mode moves your mouse and types on this computer. Esc twice stops it."
+            )
             try:
                 answer = input("Type 'live' to continue: ")
             except EOFError:
@@ -1272,13 +1328,31 @@ def build_parser() -> argparse.ArgumentParser:
     mode = r.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", default=True, help="print commands, inject nothing (default)")
     mode.add_argument("--live", action="store_true", help="inject real input")
-    r.add_argument("--yes-live", action="store_true", help="skip the interactive live-mode confirmation")
+    r.add_argument(
+        "--yes-live",
+        action="store_true",
+        help="skip the interactive live-mode confirmation (not permitted for Windows live tests)",
+    )
+    r.add_argument(
+        "--confirm-every-action",
+        action="store_true",
+        default=None,
+        help="ask before each action, even when risk-based confirmations are disabled",
+    )
+    r.add_argument(
+        "--notepad-test-pid",
+        type=int,
+        metavar="PID",
+        help="Windows live test: bind one blank Notepad editor; only plain text insertion is permitted",
+    )
     r.add_argument("--max-turns", type=int)
     r.add_argument("--fps", type=float)
     r.add_argument("--runs-dir")
     r.add_argument("--no-tap", action="store_true", help="disable the input monitor (dry-run only on Windows)")
     r.add_argument(
-        "--no-confirm", action="store_true", help="never ask before sending, deleting, paying or entering credentials"
+        "--no-confirm",
+        action="store_true",
+        help="disable risk-based confirmations (not permitted for Windows live tests)",
     )
     r.add_argument(
         "--check-steps",

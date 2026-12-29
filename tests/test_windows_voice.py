@@ -84,6 +84,40 @@ def test_local_refusals(monkeypatch, brain):
     brain.executor.execute.assert_not_awaited()
 
 
+def test_restricted_voice_never_uses_ungated_editor_shortcuts(monkeypatch, brain):
+    brain.executor.command_check = lambda _: None
+    monkeypatch.setattr(voice, "notepad_editors", lambda: pytest.fail("must use guarded executor"))
+    monkeypatch.setattr(voice, "write_blank_notepad", lambda *_: pytest.fail("direct text shortcut"))
+    assert asyncio.run(voice.run_local(['type "hello"'], brain, "test", print))
+    brain.gate.check.assert_awaited_once()
+    brain.executor.execute.assert_awaited_once()
+
+
+def test_restricted_voice_console_approval_allows_only_current_command(brain):
+    brain.executor.command_check = lambda _: None
+
+    async def approve(*args, **kwargs):
+        brain.interrupted.set()  # The approval key is observed by the input hook.
+        return NS(action="allow")
+
+    brain.gate.check.side_effect = approve
+    assert not asyncio.run(voice.run_local(['type "one"', 'type "two"'], brain, "test", print))
+    brain.executor.execute.assert_awaited_once()
+    assert brain.interrupted.is_set()
+
+
+def test_restricted_voice_kill_during_approval_prevents_input(brain):
+    brain.executor.command_check = lambda _: None
+
+    async def approve(*args, **kwargs):
+        brain.killswitch.stopped = True
+        return NS(action="allow")
+
+    brain.gate.check.side_effect = approve
+    assert not asyncio.run(voice.run_local(['type "one"'], brain, "test", print))
+    brain.executor.execute.assert_not_awaited()
+
+
 @pytest.mark.parametrize("text", ["Open Calculator", "Open Chrome and search for tests", "Search for tests"])
 def test_voice_file_dispatch(monkeypatch, brain, text):
     class Pipeline:

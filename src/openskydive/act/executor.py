@@ -6,6 +6,7 @@ import asyncio
 import sys
 from copy import deepcopy
 from dataclasses import dataclass, field
+from typing import Callable
 
 from ..clock import SessionClock
 from ..commands import ELEMENT_VERBS, Command
@@ -27,15 +28,29 @@ class ExecResult:
 
 
 class Executor:
-    def __init__(self, backend, clock: SessionClock, killswitch: KillSwitch | None = None, live: bool = False):
+    def __init__(
+        self,
+        backend,
+        clock: SessionClock,
+        killswitch: KillSwitch | None = None,
+        live: bool = False,
+        command_check: Callable[[Command], None] | None = None,
+    ):
         self.backend = backend
         self.clock = clock
         self.killswitch = killswitch or KillSwitch()
         self.live = live
         self.held = HeldState()
+        self.command_check = command_check
 
     async def execute(self, cmd: Command, frame: Frame | None, *, wait_for_app: bool = True) -> ExecResult:
         res = ExecResult(cmd)
+        if self.command_check is not None:
+            try:
+                self.command_check(cmd)
+            except (OSError, ValueError) as exc:
+                res.error = str(exc)
+                return res
         if cmd.verb in ELEMENT_VERBS:
             # Only a client that sent the element table can act on its ids.
             res.error = "element commands need a client with an element table"

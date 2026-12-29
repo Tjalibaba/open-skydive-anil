@@ -116,6 +116,26 @@ async def run_local(lines, brain, text, out):
     if not lines:
         out("Incomplete command, please repeat the full request.")
         return False
+    if getattr(brain.executor, "command_check", None) is not None:
+        # Restricted CLI tests must never use the direct blank-editor shortcut.
+        for line in lines:
+            if brain.killswitch.stopped or brain.interrupted.is_set():
+                return False
+            cmd = parse_line(line)
+            if not isinstance(cmd, Command):
+                return False
+            verdict = await brain.gate.check(cmd, context=text)
+            # The console approval key and refocusing Notepad are real user
+            # input. They interrupt the session but the fresh approval still
+            # authorizes this one guarded insertion. Never clear the interrupt
+            # or continue a later command after it.
+            if verdict.action != "allow" or brain.killswitch.stopped:
+                return False
+            result = await brain.executor.execute(cmd, None, wait_for_app=False)
+            if result.error:
+                out(result.error)
+                return False
+        return True
 
     async def execute(line, editor=None, blank=None):
         cmd = parse_line(line)
@@ -206,7 +226,7 @@ async def listen(args, cfg, brain, new_brain, voice_plan, out):
             current.cancel()
         return False
 
-    if continuous and not args.voice_file:
+    if continuous and not args.voice_file and getattr(brain.executor, "command_check", None) is None:
         brain.gate.confirm = confirm
 
     async def run(text):

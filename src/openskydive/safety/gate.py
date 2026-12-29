@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import sys
 import time
 from dataclasses import dataclass
 from typing import Awaitable, Callable
@@ -316,7 +317,30 @@ class SafetyGate:
 
 
 async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
+    if not sys.stdin.isatty():
+        return False
     prompt = f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
+    if sys.platform == "win32":
+        # A timed-out input() thread remains a console reader and can consume
+        # the next approval. Poll Windows' console without starting a thread.
+        import msvcrt
+
+        try:
+            for _ in range(256):
+                if not msvcrt.kbhit():
+                    break
+                msvcrt.getwch()
+            if msvcrt.kbhit():
+                return False
+            print(prompt, end="", flush=True)
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                if msvcrt.kbhit():
+                    return msvcrt.getwch().casefold() == "y"
+                await asyncio.sleep(0.05)
+        except (OSError, EOFError):
+            return False
+        return False
     try:
         answer = await asyncio.wait_for(asyncio.to_thread(input, prompt), timeout=60)
     except Exception:
