@@ -22,6 +22,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
+    terminal_text,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MUTATING,
@@ -157,11 +158,11 @@ class Printer:
         self.out = out or sys.stdout
 
     def __call__(self, msg: str) -> None:
-        self.out.write(f"[{self.clock.now():7.3f}] {msg}\n")
+        self.out.write(f"[{self.clock.now():7.3f}] {terminal_text(msg)}\n")
         self.out.flush()
 
     def raw(self, msg: str) -> None:
-        self.out.write(msg + "\n")
+        self.out.write(terminal_text(msg) + "\n")
         self.out.flush()
 
 
@@ -1274,6 +1275,7 @@ def timing_table(timings: list[ActionTiming]) -> str:
     for t in timings:
         c = t.clocks()
         cells = "".join(f"{'-' if c[k] is None else f'{c[k]:.0f}':>7}" for k in cols)
-        cmd = t.command if len(t.command) <= 34 else t.command[:31] + "..."
+        command = terminal_text(t.command)
+        cmd = command if len(command) <= 34 else command[:31] + "..."
         rows.append(f"{t.turn}.{t.index:<3}  {cmd:<34}{cells}")
     return "\n".join(rows)

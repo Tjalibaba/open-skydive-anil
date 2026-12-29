@@ -194,7 +194,7 @@ class Session:
         # display.
         self.capture_mode = "screen"
         self.confirmations = getattr(cfg, "confirmations", True)
-        self.confirm_every_action = False
+        self.confirm_every_action = getattr(cfg, "confirm_every_action", False)
         self.check_steps = False
         # The client's OS from session.create (macos, windows, linux); None
         # until a client names one: the brain's own OS (platforms.py).
@@ -311,7 +311,7 @@ class Session:
         capture = data.get("capture")
         if capture is not None and capture not in ("screen", "app"):
             raise ValueError("invalid capture")
-        confirm_every_action = data.get("confirm_every_action", False)
+        confirm_every_action = data.get("confirm_every_action", self.cfg.confirm_every_action)
         if type(confirm_every_action) is not bool:
             raise ValueError("invalid confirm_every_action")
         check_steps = data.get("check_steps", False)
@@ -320,7 +320,7 @@ class Session:
         # Clients from before capture modes limited capture to the target app.
         # ("app" without a target app: the client captures nothing.)
         self.capture_mode = capture or ("app" if self.target_app else "screen")
-        self.confirm_every_action = confirm_every_action
+        self.confirm_every_action = self.cfg.confirm_every_action or confirm_every_action
         self.check_steps = check_steps
         if data.get("confirmations") is False and not self.confirm_every_action:
             self.confirmations = False

@@ -86,6 +86,7 @@ CWD_CONFIG_UNTRUSTED = frozenset(
         "risk_threshold",
         "risk_timeout_s",
         "confirmations",
+        "confirm_every_action",
         "pointer",
         "dexter_url",
         "dexter_allow_cleartext",
@@ -168,6 +169,7 @@ class Config:
     # credentials). False: never ask; deny rules still apply. A client can
     # turn it off per session (session.create `confirmations: false`).
     confirmations: bool = True
+    confirm_every_action: bool = False
 
     # pointer lane: the planner writes `point "Click the Apply button"` and a
     # pointer model does the mouse work. Off unless set. OPENSKYDIVE_POINTER and

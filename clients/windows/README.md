@@ -1,5 +1,11 @@
 # Open Skydive for Windows
 
+On the current hardening branch, the direct Python CLI's `--live` path is
+limited to explicitly approved text insertion in a bound Notepad process.
+See [the Windows VM test guide](../../docs/windows-vm-test.md) before using
+the CLI or `scripts/voice-control.ps1`. This does not change the Rust modes
+described below.
+
 The MSI installs **OpenSkydive** in the Start menu. It opens the desktop task
 window; the `openskydive-windows` command remains available for scripts. The
 window starts the bundled brain on the default loopback URL, lets you preview

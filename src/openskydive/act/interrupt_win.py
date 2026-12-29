@@ -113,6 +113,9 @@ def _api():
 
 def run_hook(monitor) -> None:
     """Install both hooks on the calling thread and pump messages until stopped."""
+    if monitor._stopping.is_set():
+        monitor._ready.set()
+        return
     user32, kernel32 = _api()
     msg = wintypes.MSG()
     # Create this thread's message queue before another thread can post WM_QUIT.
@@ -174,7 +177,7 @@ def run_hook(monitor) -> None:
     monitor._hook_thread_id = int(kernel32.GetCurrentThreadId())
     monitor._ready.set()
     try:
-        while not monitor.error:
+        while not monitor.error and not monitor._stopping.is_set():
             ret = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
             if ret == -1:
                 raise ctypes.WinError(ctypes.get_last_error())
