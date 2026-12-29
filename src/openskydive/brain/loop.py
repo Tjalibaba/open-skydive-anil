@@ -22,6 +22,7 @@ from ..act.mapping import Mapping
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
+    terminal_text,
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
     MUTATING,
@@ -157,11 +158,11 @@ class Printer:
         self.out = out or sys.stdout
 
     def __call__(self, msg: str) -> None:
-        self.out.write(f"[{self.clock.now():7.3f}] {msg}\n")
+        self.out.write(f"[{self.clock.now():7.3f}] {terminal_text(msg)}\n")
         self.out.flush()
 
     def raw(self, msg: str) -> None:
-        self.out.write(msg + "\n")
+        self.out.write(terminal_text(msg) + "\n")
         self.out.flush()
 
 

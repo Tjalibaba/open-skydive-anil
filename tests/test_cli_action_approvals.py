@@ -120,6 +120,73 @@ def test_windows_console_timeout_refuses_without_background_reader(monkeypatch):
     assert not asyncio.run(gate.terminal_confirm(parse_line('type "hello"'), gate.Verdict("confirm")))
 
 
+def test_stop_cancels_confirmation_and_late_y_cannot_approve_next_request(monkeypatch):
+    from openskydive.safety.killswitch import KillSwitch
+
+    keys = []
+    monkeypatch.setitem(sys.modules, "msvcrt", NS(kbhit=lambda: bool(keys), getwch=lambda: keys.pop(0)))
+    monkeypatch.setattr(gate, "sys", NS(platform="win32", stdin=NS(isatty=lambda: True)))
+    kill = KillSwitch()
+    cmd, verdict = parse_line('type "hello"'), gate.Verdict("confirm")
+
+    async def scenario():
+        pending = asyncio.create_task(gate.terminal_confirm(cmd, verdict, stopped=lambda: kill.stopped))
+        await asyncio.sleep(0)  # Prompt is now polling with another window focused.
+        kill.on_escape(1.0)
+        kill.on_escape(1.2)
+        keys.append("y")
+        assert not await asyncio.wait_for(pending, 0.25)
+        assert keys == ["y"]
+        next_prompt = asyncio.create_task(gate.terminal_confirm(cmd, verdict))
+        await asyncio.sleep(0)
+        assert keys == [] and not next_prompt.done()  # Old Y was drained, not reused.
+        next_prompt.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await next_prompt
+
+    asyncio.run(scenario())
+
+
+def test_persistent_console_buffer_and_read_error_fail_closed(monkeypatch):
+    monkeypatch.setattr(gate, "sys", NS(platform="win32", stdin=NS(isatty=lambda: True)))
+    console = NS(kbhit=lambda: True, getwch=Mock(return_value="y"))
+    monkeypatch.setitem(sys.modules, "msvcrt", console)
+    cmd, verdict = parse_line('type "hello"'), gate.Verdict("confirm")
+    assert not asyncio.run(gate.terminal_confirm(cmd, verdict))
+    assert console.getwch.call_count == 256
+    console.getwch.side_effect = OSError("console detached")
+    assert not asyncio.run(gate.terminal_confirm(cmd, verdict))
+
+
+def test_confirmation_escapes_invisible_and_terminal_controls_before_approval(monkeypatch, capsys):
+    hit = iter([False, False, True])
+    monkeypatch.setitem(sys.modules, "msvcrt", NS(kbhit=lambda: next(hit), getwch=lambda: "n"))
+    monkeypatch.setattr(gate, "sys", NS(platform="win32", stdin=NS(isatty=lambda: True)))
+    assert not asyncio.run(
+        gate.terminal_confirm(parse_line('type "a\u202e\u200b\\\\u202e"'), gate.Verdict("confirm", "\x1b[2J"))
+    )
+    shown = capsys.readouterr().out
+    assert "\u202e" not in shown and "\u200b" not in shown and "\x1b" not in shown
+    assert r"\u202e" in shown and r"\u200b" in shown and r"\x1b[2J" in shown
+
+
+def test_printer_also_escapes_model_output_before_confirmation():
+    from io import StringIO
+
+    from openskydive.brain.loop import Printer
+    from openskydive.clock import SessionClock
+    from openskydive.commands import terminal_text
+
+    sink = StringIO()
+    printer = Printer(SessionClock(), sink)
+    printer("cmd: \u202e\x1b[2J\rforged prompt")
+    printer.raw("\u200b")
+    assert "\u202e" not in sink.getvalue() and "\x1b" not in sink.getvalue() and "\r" not in sink.getvalue()
+    assert r"\u202e" in sink.getvalue() and r"\u200b" in sink.getvalue()
+    assert terminal_text("æøå 😀") == "æøå 😀"
+    assert terminal_text(r"\u202e") != terminal_text("\u202e")
+
+
 @pytest.mark.parametrize("approved", [False, True])
 def test_every_action_controls_actual_executor_output(approved):
     from test_brain import make

@@ -769,7 +769,7 @@ async def _run_async(args, cfg: Config, speaker=None) -> int:
     )
 
     async def confirm(cmd, verdict):
-        if not await terminal_confirm(cmd, verdict):
+        if not await terminal_confirm(cmd, verdict, stopped=lambda: killswitch.stopped):
             return False
         if notepad_target is not None:
             out("Focus the selected Notepad editor within 10 seconds; no input is sent elsewhere.")
@@ -861,6 +861,13 @@ async def _run_async(args, cfg: Config, speaker=None) -> int:
             on_kill=lambda: loop.call_soon_threadsafe(out, "KILL SWITCH: Esc x2, stopping"),
         ).start()
         brain.user_idle = monitor.idle_for
+        if notepad_target is not None:
+            notepad_target.health_check = monitor.require_healthy
+            notepad_target.stop = killswitch.trigger
+            try:
+                monitor.require_healthy()
+            except ValueError:
+                pass  # The common monitor-error cleanup below also handles dead threads.
         if monitor.error:
             out(f"warning: {monitor.error}; Esc x2 and user-input interruption are OFF")
             if live:

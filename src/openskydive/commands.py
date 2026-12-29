@@ -35,6 +35,7 @@ not start with a verb are ignored (kept in `LineParser.prose`).
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Union
 
@@ -141,6 +142,21 @@ def element_text(cmd: "Command") -> str:
         return ""
     name = element_name(el)
     return f"{element_role(el)}{' ' + quote(name[:80]) if name else ''}"
+
+
+def terminal_text(text: str) -> str:
+    """Render untrusted text without terminal controls or invisible formatting.
+
+    Escape backslashes too, so literal escape sequences remain distinguishable.
+    """
+    return "".join(
+        "\\\\"
+        if c == "\\"
+        else c.encode("unicode_escape").decode("ascii")
+        if not c.isprintable() or unicodedata.category(c) in {"Cf", "Cs"}
+        else c
+        for c in text
+    )
 
 
 def describe_command(cmd: "Command") -> str:

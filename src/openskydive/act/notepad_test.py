@@ -14,10 +14,17 @@ import time
 import unicodedata
 from ctypes import wintypes
 from dataclasses import dataclass
+from typing import Callable
 
 from ..commands import Command
 from .events import OSEvent
 from .windows import _editor_message, focused_notepad, notepad_editors
+
+MAX_DOCUMENT_UNITS = 16_384
+
+
+def utf16_units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
 
 
 @dataclass(frozen=True)
@@ -34,6 +41,10 @@ class NotepadTarget:
         if pid < 1:
             raise ValueError("a positive Notepad PID is required")
         self.pid = pid
+        self.health_check: Callable[[], None] | None = None
+        self.stop: Callable[[str], None] | None = None
+        self.failed = False
+        self.expected = ""
         self.user = ctypes.WinDLL("user32", use_last_error=True)
         self.kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         self.user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
@@ -95,6 +106,10 @@ class NotepadTarget:
             self.kernel.CloseHandle(handle)
 
     def check(self) -> None:
+        if self.failed:
+            raise ValueError("Notepad verification failed; restart with a new blank test document")
+        if self.health_check:
+            self.health_check()
         if self._identity(self.bound.editor) != self.bound:
             raise ValueError("Notepad process or editor changed")
         if self.user.GetForegroundWindow() != self.bound.window:
@@ -117,8 +132,8 @@ class NotepadTarget:
 
     @staticmethod
     def check_text(text: str) -> None:
-        if any(unicodedata.category(c) in {"Cc", "Zl", "Zp"} for c in text):
-            raise ValueError("Notepad test text cannot contain control characters or line breaks")
+        if any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for c in text):
+            raise ValueError("Notepad test text cannot contain control characters, format characters or line breaks")
 
     async def wait_for_focus(self, killswitch, timeout: float = 10) -> bool:
         deadline = time.monotonic() + timeout
@@ -127,14 +142,55 @@ class NotepadTarget:
                 self.check()
                 return True
             except (OSError, ValueError):
+                if self.failed or killswitch.stopped:
+                    return False
                 await asyncio.sleep(0.05)
         return False
 
-    def write(self, text: str) -> None:
-        self.check_text(text)
+    def _read(self) -> str:
+        """Bound allocation and cross-process reads; never inspect another window."""
         self.check()
-        # EM_REPLACESEL targets this editor and supports Undo. No SendInput.
-        _editor_message(self.bound.editor, 0x00C2, 1, ctypes.c_wchar_p(text))
+        length = _editor_message(self.bound.editor, 0x000E)  # WM_GETTEXTLENGTH
+        if not 0 <= length <= MAX_DOCUMENT_UNITS:
+            raise ValueError("Notepad document exceeds the verification limit")
+        buf = ctypes.create_unicode_buffer(length + 1)
+        copied = _editor_message(self.bound.editor, 0x000D, length + 1, buf)  # WM_GETTEXT
+        if copied != length or utf16_units(buf.value) != length:
+            raise ValueError("Notepad text changed during verification")
+        self.check()
+        return buf.value
+
+    def _selection(self) -> tuple[int, int]:
+        self.check()
+        start, end = wintypes.DWORD(), wintypes.DWORD()
+        _editor_message(self.bound.editor, 0x00B0, ctypes.byref(start), ctypes.byref(end))  # EM_GETSEL
+        return start.value, end.value
+
+    def write(self, text: str) -> None:
+        try:
+            self.check_text(text)
+            expected = self.expected + text
+            if utf16_units(expected) > MAX_DOCUMENT_UNITS:
+                raise ValueError("Notepad document exceeds the verification limit")
+            if self._read() != self.expected:
+                raise ValueError("Notepad document changed outside the test")
+            cursor = utf16_units(self.expected)
+            if self._selection() != (cursor, cursor):
+                raise ValueError("Notepad selection must be collapsed at the verified end")
+            self.check()
+            # EM_REPLACESEL targets this editor and supports Undo. No SendInput.
+            _editor_message(self.bound.editor, 0x00C2, 1, ctypes.c_wchar_p(text))
+            if self._read() != expected:
+                raise ValueError("Notepad insertion could not be verified; do not retry")
+            cursor = utf16_units(expected)
+            if self._selection() != (cursor, cursor):
+                raise ValueError("Notepad selection changed during insertion; do not retry")
+            self.expected = expected
+        except (OSError, ValueError) as exc:
+            self.failed = True
+            if self.stop:
+                self.stop("Notepad verification failed; insertion may be partial")
+            raise ValueError(f"Notepad verification failed: {exc}; insertion may be partial; do not retry") from exc
 
 
 class NotepadTextBackend:

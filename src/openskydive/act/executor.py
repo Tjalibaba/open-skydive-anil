@@ -92,6 +92,11 @@ class Executor:
             return res
         try:
             await self._post_events(res)
+        except (OSError, ValueError) as exc:
+            self.release_all()
+            if self.command_check is None:
+                raise
+            res.error = str(exc)
         except BaseException:
             self.release_all()
             raise

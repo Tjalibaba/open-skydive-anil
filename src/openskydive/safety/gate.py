@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable
 
 from .. import draw
-from ..commands import MUTATING, POINTER, Command, describe_command, element_text
+from ..commands import MUTATING, POINTER, Command, describe_command, element_text, terminal_text
 from ..decide import base as q
 from ..decide.base import Answer, Decider
 from ..decide.local import LocalDecider, risky
@@ -316,10 +316,10 @@ class SafetyGate:
         return v
 
 
-async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
-    if not sys.stdin.isatty():
+async def terminal_confirm(cmd: Command, verdict: Verdict, *, stopped: Callable[[], bool] = lambda: False) -> bool:
+    if stopped() or not sys.stdin.isatty():
         return False
-    prompt = f"\n[confirm] {describe_command(cmd)}  ({verdict.reason}). Run it? [y/N] "
+    prompt = f"\n[confirm] {terminal_text(describe_command(cmd))}  ({terminal_text(verdict.reason)}). Run it? [y/N] "
     if sys.platform == "win32":
         # A timed-out input() thread remains a console reader and can consume
         # the next approval. Poll Windows' console without starting a thread.
@@ -327,6 +327,8 @@ async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
 
         try:
             for _ in range(256):
+                if stopped():
+                    return False
                 if not msvcrt.kbhit():
                     break
                 msvcrt.getwch()
@@ -335,8 +337,11 @@ async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
             print(prompt, end="", flush=True)
             deadline = time.monotonic() + 60
             while time.monotonic() < deadline:
+                if stopped():
+                    return False
                 if msvcrt.kbhit():
-                    return msvcrt.getwch().casefold() == "y"
+                    key = msvcrt.getwch().casefold()
+                    return not stopped() and key == "y"
                 await asyncio.sleep(0.05)
         except (OSError, EOFError):
             return False
@@ -345,4 +350,4 @@ async def terminal_confirm(cmd: Command, verdict: Verdict) -> bool:
         answer = await asyncio.wait_for(asyncio.to_thread(input, prompt), timeout=60)
     except Exception:
         return False
-    return answer.strip().lower() in {"y", "yes"}
+    return not stopped() and answer.strip().lower() in {"y", "yes"}

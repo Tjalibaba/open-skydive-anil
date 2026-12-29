@@ -37,6 +37,7 @@ class UserInputMonitor:
         self._loop = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
+        self._stopping = threading.Event()
 
     # Exposed for tests: feed a synthetic event description.
     def handle(self, kind: str, keycode: int | None, tagged: bool, now: float | None = None) -> None:
@@ -65,7 +66,9 @@ class UserInputMonitor:
                 run_hook(self)
             except Exception as exc:
                 self.error = f"Windows input monitor failed: {exc}"
-                if self._ready.is_set():
+            finally:
+                if not self._stopping.is_set():
+                    self.error = self.error or "Windows input monitor exited unexpectedly"
                     self.killswitch.trigger(self.error)
                 self._ready.set()
             return
@@ -129,9 +132,21 @@ class UserInputMonitor:
         self._thread.start()
         if not self._ready.wait(2.0):
             self.error = "input monitor startup timed out"
+            if sys.platform == "win32":
+                self.killswitch.trigger(self.error)
         return self
 
+    def require_healthy(self) -> None:
+        """Fail closed on a dead monitor; thread liveness cannot prove hook delivery."""
+        if self.error or self._stopping.is_set() or not self._thread or not self._thread.is_alive():
+            self.error = self.error or "input monitor is not running"
+            self.killswitch.trigger(self.error)
+            raise ValueError(self.error)
+        if self.killswitch.stopped:
+            raise ValueError("stopped by kill switch")
+
     def stop(self) -> None:
+        self._stopping.set()
         if sys.platform == "win32":
             from .interrupt_win import stop_hook
 
